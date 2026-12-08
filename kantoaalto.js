@@ -122,9 +122,13 @@
       kattelydata: null,
 
       // Funktio, joka toimittaa tarvittavan kättelyn palvelimen kanssa.
+      // Lähetys CONNECTING-tilassa heittää InvalidStateErrorin.
       kattely: function (websocket) {
-        if (this.kattelydata)
-          websocket.send(this.kattelydata);
+        if (!this.kattelydata)
+          return;
+        if (websocket.readyState !== WebSocket.OPEN)
+          return;
+        websocket.send(this.kattelydata);
       }
     }, parametrit);
     this.tila = TILA.alustettu;
@@ -152,6 +156,18 @@
      * Avataan yhteys annettuun osoitteeseen.
      */
     _avaaYhteys: function () {
+      if (this._uudelleenyhdistys) {
+        window.clearTimeout(this._uudelleenyhdistys);
+        this._uudelleenyhdistys = null;
+      }
+      // Avoin tai vasta avautuva yhteys kelpaa. Toinen soketti
+      // jäisi kättelyssä CONNECTING-tilaan.
+      let nykyinen = this._websocket;
+      if (nykyinen && (
+        nykyinen.readyState === WebSocket.CONNECTING
+        || nykyinen.readyState === WebSocket.OPEN
+      ))
+        return;
       this._websocket = new WebSocket(this.url);
       Object.assign(this._websocket, {
         onopen: this._onopen.bind(this),
@@ -161,24 +177,36 @@
       });
     },
 
+    _yhdistaUudelleen: function (viive) {
+      if (this._uudelleenyhdistys)
+        return;
+      this._uudelleenyhdistys = window.setTimeout(function () {
+        this._uudelleenyhdistys = null;
+        this._avaaYhteys();
+      }.bind(this), viive);
+    },
+
     /*
      * Websocket-protokollan mukaiset toteutukset.
      */
     _onopen: function (e) {
+      if (e.target !== this._websocket)
+        return;
       this.tila = TILA.yhdistetty;
       this._epaonnistunutYhdistaminen = 0;
-      this.parametrit.kattely(this._websocket);
-      this._yhteydenMuodostus.resolve([e, this._websocket]);
+      this.parametrit.kattely(e.target);
+      this._yhteydenMuodostus.resolve([e, e.target]);
       this._yhteydenKatkaisu = Sitoumus();
     },
     _onclose: function (e) {
+      if (e.target !== this._websocket)
+        return;
       let yhdistaUudelleen = this.parametrit.yhdistaUudelleen[[e.code]];
       let virhe = VIRHE[[e.code]];
       this.tila = TILA.katkennut;
 
       if (yhdistaUudelleen) {
-        window.setTimeout(
-          this._avaaYhteys.bind(this),
+        this._yhdistaUudelleen(
           yhdistaUudelleen * (++this._epaonnistunutYhdistaminen)
         );
       }
@@ -193,12 +221,13 @@
       this._yhteydenKatkaisu.resolve(e);
     },
     _onerror: function (e) {
+      if (e.target !== this._websocket)
+        return;
       let yhdistaUudelleen = this.parametrit.yhdistaUudelleen[[e.code]];
       this.tila = TILA.virhe;
 
       if (yhdistaUudelleen) {
-        window.setTimeout(
-          this._avaaYhteys.bind(this),
+        this._yhdistaUudelleen(
           yhdistaUudelleen * (++this._epaonnistunutYhdistaminen)
         );
       }
@@ -211,6 +240,8 @@
       this._yhteydenKatkaisu.resolve(e);
     },
     _onmessage: function (e) {
+      if (e.target !== this._websocket)
+        return;
       this._vastaanotto.saapuva(e.data);
     },
 
